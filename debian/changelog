@@ -1,3 +1,12 @@
+wireplumber (0.5.14-1deepin7) unstable; urgency=medium
+
+  * Stop ignoring dh_auto_test errors and restore Rules-Requires-Root: no
+    (dropped in the 0.5.13 update) so rootless builds invoke debian/rules
+    binary directly without fakeroot. Running the tests under fakeroot
+    fails because D-Bus credential passing rejects the faked uid.
+
+ -- qaqland <anguoli@uniontech.com>  Wed, 23 Dec 2026 16:50:21 +0800
+
 wireplumber (0.5.14-1deepin6) unstable; urgency=medium
 
   * Migrate WirePlumber configuration snippets from os-config,
