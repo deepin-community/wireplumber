@@ -1,3 +1,14 @@
+wireplumber (0.5.14-1deepin8) unstable; urgency=medium
+
+  * test(default-nodes): cover DN-R-UOS-UTF8-01 invalid UTF-8 candidates
+  * test(default-nodes): cover DN-R-04 candidate filtering
+  * test(default-nodes): cover DN-R-05 available node properties
+  * test(default-nodes): cover DN-R-01 linkable rescan triggers
+  * test(default-nodes): cover DN-R-02 metadata and route triggers
+  * test(default-nodes): cover DN-R-03 rescan event order
+
+ -- qaqland <anguoli@uniontech.com>  Thu, 24 Dec 2026 14:01:56 +0800
+
 wireplumber (0.5.14-1deepin7) unstable; urgency=medium
 
   * Stop ignoring dh_auto_test errors and restore Rules-Requires-Root: no

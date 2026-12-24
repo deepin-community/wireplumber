@@ -1,0 +1,250 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Wed, 23 Dec 2026 18:52:25 +0800
+Subject: test(default-nodes): cover DN-R-02 metadata and route triggers
+
+Verify that changes to the three default.configured.* Metadata keys and
+Route/EnumRoute device parameters schedule a default-node rescan.
+
+Also cover near-miss negative cases: non-configured or unrelated Metadata
+keys, the same configured key on another Metadata object, and an unrelated
+device parameter. Check event subjects and properties while ensuring each
+positive input produces only one rescan.
+---
+ tests/script-tester.c                              |   7 +-
+ tests/scripts/meson.build                          |   7 +
+ ...efault-nodes-rescan-metadata-route-triggers.lua | 172 +++++++++++++++++++++
+ 3 files changed, 182 insertions(+), 4 deletions(-)
+ create mode 100644 tests/scripts/scripts/05-test-default-nodes-rescan-metadata-route-triggers.lua
+
+diff --git a/tests/script-tester.c b/tests/script-tester.c
+index 6376be8..4f6818f 100644
+--- a/tests/script-tester.c
++++ b/tests/script-tester.c
+@@ -254,7 +254,7 @@ wp_script_tester_create_stream (WpScriptTester *self, const gchar *stream_type,
+       params, 1);
+ }
+ 
+-static void
++static WpDevice *
+ wp_script_tester_create_test_device (WpScriptTester *self,
+     WpProperties *properties)
+ {
+@@ -268,6 +268,7 @@ wp_script_tester_create_test_device (WpScriptTester *self,
+   wp_object_update_features (WP_OBJECT (self->test_device),
+       WP_PROXY_FEATURE_BOUND, 0);
+   wp_core_register_object (f->base.core, self->test_device);
++  return g_object_ref (self->test_device);
+ }
+ 
+ static void
+@@ -275,8 +276,6 @@ wp_script_tester_add_test_device_param (WpScriptTester *self,
+     const gchar *param_name, WpSpaPod *param)
+ {
+   g_assert_nonnull (self->test_device);
+-  g_assert_true (g_str_equal (param_name, "Route") ||
+-      g_str_equal (param_name, "EnumRoute"));
+   wp_test_device_add_param (WP_TEST_DEVICE (self->test_device),
+       param_name, param);
+   g_signal_emit_by_name (self->test_device, "params-changed", param_name);
+@@ -353,7 +352,7 @@ wp_script_tester_class_init (WpScriptTesterClass *klass)
+       "create-test-device", G_TYPE_FROM_CLASS (klass),
+       G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
+       (GCallback) wp_script_tester_create_test_device,
+-      NULL, NULL, NULL, G_TYPE_NONE, 1, WP_TYPE_PROPERTIES);
++      NULL, NULL, NULL, WP_TYPE_DEVICE, 1, WP_TYPE_PROPERTIES);
+ 
+   signals [ACTION_ADD_TEST_DEVICE_PARAM] = g_signal_new_class_handler (
+       "add-test-device-param", G_TYPE_FROM_CLASS (klass),
+diff --git a/tests/scripts/meson.build b/tests/scripts/meson.build
+index 9b59dec..1945603 100644
+--- a/tests/scripts/meson.build
++++ b/tests/scripts/meson.build
+@@ -170,3 +170,10 @@ test(
+   args: ['script-tests', '04-test-default-nodes-rescan-linkable-triggers.lua'],
+   env: common_env,
+ )
++
++test(
++  'test-default-nodes-rescan-metadata-route-triggers',
++  script_tester,
++  args: ['script-tests', '05-test-default-nodes-rescan-metadata-route-triggers.lua'],
++  env: common_env,
++)
+diff --git a/tests/scripts/scripts/05-test-default-nodes-rescan-metadata-route-triggers.lua b/tests/scripts/scripts/05-test-default-nodes-rescan-metadata-route-triggers.lua
+new file mode 100644
+index 0000000..ba1f36b
+--- /dev/null
++++ b/tests/scripts/scripts/05-test-default-nodes-rescan-metadata-route-triggers.lua
+@@ -0,0 +1,172 @@
++-- WirePlumber
++--
++-- SPDX-License-Identifier: MIT
++
++-- Verify configured-default Metadata and Route/EnumRoute triggers, including
++-- near-miss negative cases for Metadata name, key and parameter id.
++
++local tu = require ("test-utils")
++
++Script.async_activation = true
++
++local source = Plugin.find ("standard-event-source")
++assert (source ~= nil)
++
++local steps = {
++  { kind = "metadata", key = "default.configured.audio.sink", rescan = true },
++  { kind = "metadata", key = "default.configured.audio.source", rescan = true },
++  { kind = "metadata", key = "default.configured.video.source", rescan = true },
++  { kind = "device", param = "Route", rescan = true },
++  { kind = "device", param = "EnumRoute", rescan = true },
++  { kind = "metadata", key = "default.audio.sink", rescan = false },
++  { kind = "metadata", key = "unrelated.key", rescan = false },
++  { kind = "metadata", metadata = "sm-settings",
++    key = "default.configured.audio.sink", rescan = false },
++  { kind = "device", param = "Props", rescan = false },
++}
++
++local test_device = tu.script_tester_plugin:call ("create-test-device", Properties {
++  ["device.name"] = "rescan-trigger-device",
++})
++assert (test_device ~= nil)
++
++local running = false
++local waiting_input = false
++local current_step = 0
++local delivered_steps = 0
++local rescan_count = 0
++local run_next
++
++local function metadata_for_step (step)
++  local name = step.metadata or "default"
++  return source:call ("get-object-manager", "metadata"):lookup {
++    Constraint { "metadata.name", "=", name },
++  }
++end
++
++local function trigger_current_step ()
++  local step = steps [current_step]
++  waiting_input = true
++
++  if step.kind == "metadata" then
++    local metadata = metadata_for_step (step)
++    assert (metadata ~= nil)
++    metadata:set (0, step.key, "Spa:String:JSON", Json.Object {
++      ["name"] = "metadata-step-" .. current_step,
++    }:to_string ())
++  else
++    local param
++    if step.param == "EnumRoute" then
++      param = Pod.Object {
++        "Spa:Pod:Object:Param:Route", "EnumRoute",
++        devices = Pod.Array { "Spa:Int", 1 },
++        available = "yes",
++      }
++    elseif step.param == "Route" then
++      param = Pod.Object {
++        "Spa:Pod:Object:Param:Route", "Route",
++        device = 1,
++        available = "yes",
++      }
++    else
++      param = Pod.Object { "Spa:Pod:Object:Param:Props", "Props" }
++    end
++    tu.script_tester_plugin:call ("add-test-device-param", step.param, param)
++  end
++
++  if not step.rescan then
++    local count_before = rescan_count
++    Core.timeout_add (20, function ()
++      assert (rescan_count == count_before,
++          "a non-matching Metadata or param event scheduled a rescan")
++      run_next ()
++      return false
++    end)
++  end
++end
++
++run_next = function ()
++  current_step = current_step + 1
++  if current_step > #steps then
++    assert (delivered_steps == #steps)
++    assert (rescan_count == 5)
++    Script:finish_activation ()
++    return
++  end
++  trigger_current_step ()
++end
++
++SimpleEventHook {
++  name = "test-default-nodes/rescan-metadata-route-input",
++  after = "default-nodes/rescan-trigger",
++  before = "linking/rescan-trigger",
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "=", "metadata-changed" },
++      Constraint { "event.subject.key", "c",
++          "default.configured.audio.sink",
++          "default.configured.audio.source",
++          "default.configured.video.source",
++          "default.audio.sink", "unrelated.key" },
++    },
++    EventInterest {
++      Constraint { "event.type", "=", "device-params-changed" },
++      Constraint { "event.subject.param-id", "c", "Route", "EnumRoute", "Props" },
++    },
++  },
++  execute = function (event)
++    if not waiting_input then
++      return
++    end
++
++    local props = event:get_properties ()
++    local step = steps [current_step]
++    assert (step ~= nil)
++    if step.kind == "metadata" then
++      assert (props ["event.type"] == "metadata-changed")
++      assert (props ["metadata.name"] == (step.metadata or "default"))
++      assert (props ["event.subject.key"] == step.key)
++      assert (event:get_subject () == metadata_for_step (step))
++    else
++      assert (props ["event.type"] == "device-params-changed")
++      assert (props ["event.subject.param-id"] == step.param)
++      assert (event:get_subject () == test_device)
++    end
++    delivered_steps = delivered_steps + 1
++    waiting_input = false
++    event:stop_processing ()
++  end,
++}:register ()
++
++SimpleEventHook {
++  name = "test-default-nodes/rescan-metadata-route-output",
++  after = "default-nodes/rescan",
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "=", "rescan-for-default-nodes" },
++    },
++  },
++  execute = function (event)
++    if not running then
++      running = true
++      Core.idle_add (function ()
++        run_next ()
++        return false
++      end)
++      return
++    end
++
++    local step = steps [current_step]
++    assert (step and step.rescan,
++        "unexpected rescan while running a non-matching event")
++    rescan_count = rescan_count + 1
++    assert (rescan_count == current_step,
++        "one input event scheduled more than one rescan")
++    Core.idle_add (function ()
++      run_next ()
++      return false
++    end)
++  end,
++}:register ()
++
++source:call ("schedule-rescan", "default-nodes")

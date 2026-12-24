@@ -1,0 +1,116 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Wed, 23 Dec 2026 18:43:41 +0800
+Subject: test(default-nodes): cover DN-R-05 available node properties
+
+Verify that select-default-node carries available-nodes as a JSON array of
+complete node property objects.
+
+Check selection-related fields such as node.name, priority.session,
+priority.driver and object.serial, as well as custom, empty and multibyte
+properties. Also compare candidates against the full property set exposed
+by their associated nodes to catch accidentally dropped fields.
+---
+ tests/scripts/meson.build                          |  7 ++
+ .../03-test-default-nodes-rescan-properties.lua    | 78 ++++++++++++++++++++++
+ 2 files changed, 85 insertions(+)
+ create mode 100644 tests/scripts/scripts/03-test-default-nodes-rescan-properties.lua
+
+diff --git a/tests/scripts/meson.build b/tests/scripts/meson.build
+index 7670d9e..1eaa178 100644
+--- a/tests/scripts/meson.build
++++ b/tests/scripts/meson.build
+@@ -156,3 +156,10 @@ test(
+   args: ['script-tests', '02-test-default-nodes-rescan-candidates.lua'],
+   env: common_env,
+ )
++
++test(
++  'test-default-nodes-rescan-properties',
++  script_tester,
++  args: ['script-tests', '03-test-default-nodes-rescan-properties.lua'],
++  env: common_env,
++)
+diff --git a/tests/scripts/scripts/03-test-default-nodes-rescan-properties.lua b/tests/scripts/scripts/03-test-default-nodes-rescan-properties.lua
+new file mode 100644
+index 0000000..e1ada01
+--- /dev/null
++++ b/tests/scripts/scripts/03-test-default-nodes-rescan-properties.lua
+@@ -0,0 +1,78 @@
++-- WirePlumber
++--
++-- SPDX-License-Identifier: MIT
++
++-- Verify that available-nodes is a JSON array of complete node property
++-- objects, rather than a reduced projection containing only selection fields.
++
++local tu = require ("test-utils")
++
++Script.async_activation = true
++
++local expected = {
++  ["node.name"] = "properties-primary",
++  ["node.description"] = "Primary candidate",
++  ["media.class"] = "Audio/Sink",
++  ["priority.session"] = "1234",
++  ["priority.driver"] = "1200",
++  ["card.profile.device"] = "7",
++  ["api.alsa.card.longname"] = "HDMI 显示器",
++  ["test.custom.string"] = "value with spaces",
++  ["test.custom.empty"] = "",
++  ["test.custom.numeric"] = "42",
++}
++
++tu.createDeviceNode ("properties-primary", "Audio/Sink", expected)
++tu.createDeviceNode ("properties-secondary", "Audio/Sink", {
++  ["priority.session"] = "100",
++  ["test.secondary"] = "also-present",
++})
++
++SimpleEventHook {
++  name = "test-default-nodes/rescan-properties",
++  before = "default-nodes/find-best-default-node",
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "=", "select-default-node" },
++      Constraint { "default-node.type", "=", "audio.sink" },
++    },
++  },
++  execute = function (event)
++    local available_nodes = event:get_data ("available-nodes")
++    assert (available_nodes ~= nil and available_nodes:is_array ())
++
++    local primary = nil
++    local secondary = nil
++    for _, props in ipairs (available_nodes:parse ()) do
++      assert (type (props) == "table")
++      if props ["node.name"] == "properties-primary" then
++        primary = props
++      elseif props ["node.name"] == "properties-secondary" then
++        secondary = props
++      end
++    end
++
++    if not primary or not secondary then
++      return
++    end
++
++    for key, value in pairs (expected) do
++      assert (primary [key] == value,
++          string.format ("property %s: got %s, expected %s",
++              key, tostring (primary [key]), tostring (value)))
++    end
++    assert (secondary ["test.secondary"] == "also-present")
++    assert (secondary ["priority.session"] == "100")
++    assert (primary ["object.serial"] ==
++        tu.nodes ["properties-primary"].properties ["object.serial"])
++
++    -- Check the complete production property set, including properties added
++    -- by PipeWire and by the session-item setup, not only the expected subset.
++    for key, value in pairs (tu.nodes ["properties-primary"].properties) do
++      assert (primary [key] == value,
++          "candidate lost node property: " .. key)
++    end
++
++    Script:finish_activation ()
++  end,
++}:register ()
