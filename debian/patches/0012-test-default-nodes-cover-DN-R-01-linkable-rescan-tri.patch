@@ -1,0 +1,291 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Wed, 23 Dec 2026 18:50:09 +0800
+Subject: test(default-nodes): cover DN-R-01 linkable rescan triggers
+
+Drive session-item-added and session-item-removed events through the
+default-nodes rescan trigger using controlled SessionItems.
+
+Verify that Audio and Video linkable events each schedule exactly one
+rescan, while unrelated media classes and non-linkable events do not.
+Validate the event type, subject, media class and interface at the same
+time.
+---
+ tests/script-tester.c                              |  82 ++++++++++++
+ tests/scripts/meson.build                          |   7 ++
+ ...test-default-nodes-rescan-linkable-triggers.lua | 138 +++++++++++++++++++++
+ 3 files changed, 227 insertions(+)
+ create mode 100644 tests/scripts/scripts/04-test-default-nodes-rescan-linkable-triggers.lua
+
+diff --git a/tests/script-tester.c b/tests/script-tester.c
+index fc4fa88..6376be8 100644
+--- a/tests/script-tester.c
++++ b/tests/script-tester.c
+@@ -28,6 +28,7 @@ enum {
+   ACTION_CREATE_STREAM_NODE,
+   ACTION_CREATE_TEST_DEVICE,
+   ACTION_ADD_TEST_DEVICE_PARAM,
++  ACTION_CREATE_TEST_SESSION_ITEM,
+   N_SIGNALS
+ };
+ 
+@@ -121,6 +122,69 @@ wp_test_device_pipewire_object_init (WpPipewireObjectInterface *iface)
+   iface->enum_params_sync = wp_test_device_enum_params_sync;
+ }
+ 
++#define WP_TYPE_TEST_SESSION_ITEM (wp_test_session_item_get_type ())
++G_DECLARE_FINAL_TYPE (WpTestSessionItem, wp_test_session_item,
++    WP, TEST_SESSION_ITEM, WpSessionItem)
++struct _WpTestSessionItem
++{
++  WpSessionItem parent;
++  WpProperties *properties;
++};
++G_DEFINE_TYPE (WpTestSessionItem, wp_test_session_item, WP_TYPE_SESSION_ITEM)
++
++static gboolean
++wp_test_session_item_configure (WpSessionItem *item, WpProperties *properties)
++{
++  WpTestSessionItem *self = WP_TEST_SESSION_ITEM (item);
++  wp_properties_update (self->properties, properties);
++  return TRUE;
++}
++
++static gpointer
++wp_test_session_item_get_associated_proxy (WpSessionItem *item, GType proxy_type)
++{
++  return NULL;
++}
++
++static void
++wp_test_session_item_get_property (GObject *object, guint property_id,
++    GValue *value, GParamSpec *pspec)
++{
++  WpTestSessionItem *self = WP_TEST_SESSION_ITEM (object);
++
++  if (g_str_equal (pspec->name, "properties"))
++    g_value_take_boxed (value, wp_properties_ref (self->properties));
++  else
++    G_OBJECT_CLASS (wp_test_session_item_parent_class)->get_property (
++        object, property_id, value, pspec);
++}
++
++static void
++wp_test_session_item_init (WpTestSessionItem *self)
++{
++  self->properties = wp_properties_new_empty ();
++}
++
++static void
++wp_test_session_item_finalize (GObject *object)
++{
++  WpTestSessionItem *self = WP_TEST_SESSION_ITEM (object);
++
++  g_clear_pointer (&self->properties, wp_properties_unref);
++  G_OBJECT_CLASS (wp_test_session_item_parent_class)->finalize (object);
++}
++
++static void
++wp_test_session_item_class_init (WpTestSessionItemClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++  object_class->get_property = wp_test_session_item_get_property;
++  object_class->finalize = wp_test_session_item_finalize;
++  WP_SESSION_ITEM_CLASS (klass)->configure = wp_test_session_item_configure;
++  WP_SESSION_ITEM_CLASS (klass)->get_associated_proxy =
++      wp_test_session_item_get_associated_proxy;
++}
++
+ struct _ScriptRunnerFixture {
+   WpBaseTestFixture base;
+   WpScriptTester *plugin;
+@@ -218,6 +282,18 @@ wp_script_tester_add_test_device_param (WpScriptTester *self,
+   g_signal_emit_by_name (self->test_device, "params-changed", param_name);
+ }
+ 
++static WpSessionItem *
++wp_script_tester_create_test_session_item (WpScriptTester *self,
++    WpProperties *properties)
++{
++  ScriptRunnerFixture *f = self->test_fixture;
++  WpSessionItem *item = g_object_new (WP_TYPE_TEST_SESSION_ITEM,
++      "core", f->base.core, NULL);
++
++  g_assert_true (wp_session_item_configure (item, properties));
++  return item;
++}
++
+ static void
+ wp_script_tester_set_property (GObject *object, guint property_id,
+   const GValue *value, GParamSpec *pspec)
+@@ -285,6 +361,12 @@ wp_script_tester_class_init (WpScriptTesterClass *klass)
+       (GCallback) wp_script_tester_add_test_device_param,
+       NULL, NULL, NULL, G_TYPE_NONE, 2, G_TYPE_STRING, WP_TYPE_SPA_POD);
+ 
++  signals [ACTION_CREATE_TEST_SESSION_ITEM] = g_signal_new_class_handler (
++      "create-test-session-item", G_TYPE_FROM_CLASS (klass),
++      G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
++      (GCallback) wp_script_tester_create_test_session_item,
++      NULL, NULL, NULL, WP_TYPE_SESSION_ITEM, 1, WP_TYPE_PROPERTIES);
++
+ }
+ 
+ static void
+diff --git a/tests/scripts/meson.build b/tests/scripts/meson.build
+index 1eaa178..9b59dec 100644
+--- a/tests/scripts/meson.build
++++ b/tests/scripts/meson.build
+@@ -163,3 +163,10 @@ test(
+   args: ['script-tests', '03-test-default-nodes-rescan-properties.lua'],
+   env: common_env,
+ )
++
++test(
++  'test-default-nodes-rescan-linkable-triggers',
++  script_tester,
++  args: ['script-tests', '04-test-default-nodes-rescan-linkable-triggers.lua'],
++  env: common_env,
++)
+diff --git a/tests/scripts/scripts/04-test-default-nodes-rescan-linkable-triggers.lua b/tests/scripts/scripts/04-test-default-nodes-rescan-linkable-triggers.lua
+new file mode 100644
+index 0000000..88fb3b7
+--- /dev/null
++++ b/tests/scripts/scripts/04-test-default-nodes-rescan-linkable-triggers.lua
+@@ -0,0 +1,138 @@
++-- WirePlumber
++--
++-- SPDX-License-Identifier: MIT
++
++-- Verify that linkable added/removed events schedule exactly one default-node
++-- rescan for Audio and Video, and do not schedule one for unrelated types.
++
++local tu = require ("test-utils")
++
++Script.async_activation = true
++
++local steps = {
++  { operation = "added", media_class = "Audio/Sink", rescan = true },
++  { operation = "removed", media_class = "Audio/Sink", rescan = true },
++  { operation = "added", media_class = "Video/Source", rescan = true },
++  { operation = "removed", media_class = "Video/Source", rescan = true },
++  { operation = "added", media_class = "Midi/Source", rescan = false },
++  { operation = "removed", media_class = "Midi/Source", rescan = false },
++  { operation = "added", media_class = "Audio/Sink", interface = "link", rescan = false },
++}
++
++local source = Plugin.find ("standard-event-source")
++assert (source ~= nil)
++local subject = nil
++local running = false
++local current_step = 0
++local delivered_steps = 0
++local rescan_count = 0
++
++local run_next
++
++local function push_current_step ()
++  local step = steps [current_step]
++  subject = tu.script_tester_plugin:call ("create-test-session-item", Properties {
++    ["node.name"] = "rescan-trigger-subject-" .. current_step,
++    ["media.class"] = step.media_class,
++  })
++  assert (subject ~= nil)
++
++  local event = source:call ("create-event", step.operation, subject, Properties {
++    ["media.class"] = step.media_class,
++    ["event.session-item.interface"] = step.interface or "linkable",
++    ["test.rescan.sequence"] = tostring (current_step),
++  })
++
++  local count_before = rescan_count
++  EventDispatcher.push_event (event)
++
++  if not step.rescan then
++    -- Let the event dispatcher drain before proving that no rescan was queued.
++    Core.timeout_add (20, function ()
++      assert (rescan_count == count_before,
++          "a non-matching session-item event scheduled a rescan")
++      run_next ()
++      return false
++    end)
++  end
++end
++
++run_next = function ()
++  current_step = current_step + 1
++  if current_step > #steps then
++    assert (delivered_steps == #steps)
++    assert (rescan_count == 4)
++    Script:finish_activation ()
++    return
++  end
++  push_current_step ()
++end
++
++SimpleEventHook {
++  name = "test-default-nodes/rescan-linkable-event-input",
++  after = "default-nodes/rescan-trigger",
++  before = {
++    "linking/rescan-trigger",
++    "linking/linkable-added-immediate",
++    "linking/linkable-removed",
++    "linking/session-item-added",
++    "linkable-added@test-utils-linking",
++  },
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "c", "session-item-added", "session-item-removed" },
++      Constraint { "test.rescan.sequence", "+" },
++    },
++  },
++  execute = function (event)
++    local props = event:get_properties ()
++    local index = tonumber (props ["test.rescan.sequence"])
++    local step = steps [index]
++    assert (step ~= nil and index == current_step)
++    assert (props ["event.type"] == "session-item-" .. step.operation)
++    assert (props ["media.class"] == step.media_class)
++    assert (props ["event.session-item.interface"] == (step.interface or "linkable"))
++    assert (event:get_subject () == subject)
++    delivered_steps = delivered_steps + 1
++    -- This is a synthetic event for the default-nodes trigger only. Do not let
++    -- the linking scripts interpret the test SessionItem as a real graph item.
++    event:stop_processing ()
++  end,
++}:register ()
++
++SimpleEventHook {
++  name = "test-default-nodes/rescan-linkable-event-output",
++  after = "default-nodes/rescan",
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "=", "rescan-for-default-nodes" },
++    },
++  },
++  execute = function (event)
++    if not running then
++      -- The real node creation queues an initial rescan. Start the controlled
++      -- sequence only after that rescan has completed.
++      running = true
++      Core.idle_add (function ()
++        run_next ()
++        return false
++      end)
++      return
++    end
++
++    local step = steps [current_step]
++    assert (step and step.rescan,
++        "unexpected rescan while running a non-matching event")
++    rescan_count = rescan_count + 1
++    assert (rescan_count == current_step,
++        "one input event scheduled more than one rescan")
++    Core.idle_add (function ()
++      run_next ()
++      return false
++    end)
++  end,
++}:register ()
++
++-- Queue an initial rescan to establish a quiet baseline before the controlled
++-- sequence begins.
++source:call ("schedule-rescan", "default-nodes")

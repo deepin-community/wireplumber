@@ -1,0 +1,103 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Wed, 23 Dec 2026 18:33:52 +0800
+Subject: test(default-nodes): cover DN-R-UOS-UTF8-01 invalid UTF-8 candidates
+
+Add a regression test for serializing default-node candidates whose
+properties contain valid ASCII, valid multibyte UTF-8, stray continuation
+bytes and truncated UTF-8 sequences.
+
+Verify that invalid bytes are replaced without dropping nodes from
+available-nodes, that valid text is preserved, and that the resulting JSON
+remains parseable with the other node properties intact.
+---
+ tests/scripts/meson.build                          |  7 +++
+ .../scripts/01-test-default-nodes-rescan-utf8.lua  | 65 ++++++++++++++++++++++
+ 2 files changed, 72 insertions(+)
+ create mode 100644 tests/scripts/scripts/01-test-default-nodes-rescan-utf8.lua
+
+diff --git a/tests/scripts/meson.build b/tests/scripts/meson.build
+index 34bb434..df0bf71 100644
+--- a/tests/scripts/meson.build
++++ b/tests/scripts/meson.build
+@@ -142,3 +142,10 @@ test(
+   args: ['script-tests', '00-test-default-nodes-initial-metadata-update.lua'],
+   env: common_env,
+ )
++
++test(
++  'test-default-nodes-rescan-utf8',
++  script_tester,
++  args: ['script-tests', '01-test-default-nodes-rescan-utf8.lua'],
++  env: common_env,
++)
+diff --git a/tests/scripts/scripts/01-test-default-nodes-rescan-utf8.lua b/tests/scripts/scripts/01-test-default-nodes-rescan-utf8.lua
+new file mode 100644
+index 0000000..d928f6b
+--- /dev/null
++++ b/tests/scripts/scripts/01-test-default-nodes-rescan-utf8.lua
+@@ -0,0 +1,65 @@
++-- WirePlumber
++--
++-- SPDX-License-Identifier: MIT
++
++-- Verify that invalid UTF-8 in node properties does not make candidates
++-- disappear from the JSON available-nodes array.
++
++local tu = require ("test-utils")
++
++Script.async_activation = true
++
++local replacement = "\xEF\xBF\xBD"
++local expected = {
++  ["utf8-ascii"] = "HDMI ASCII",
++  ["utf8-multibyte"] = "HDMI 显示器 \xE2\x82\xAC",
++  ["utf8-stray-continuation"] = "HDMI " .. replacement .. " output",
++  ["utf8-truncated"] = "HDMI " .. replacement .. replacement,
++}
++
++tu.createDeviceNode ("utf8-ascii", "Audio/Sink", {
++  ["api.alsa.card.longname"] = expected ["utf8-ascii"],
++})
++tu.createDeviceNode ("utf8-multibyte", "Audio/Sink", {
++  ["api.alsa.card.longname"] = expected ["utf8-multibyte"],
++})
++tu.createDeviceNode ("utf8-stray-continuation", "Audio/Sink", {
++  ["api.alsa.card.longname"] = "HDMI \x80 output",
++})
++tu.createDeviceNode ("utf8-truncated", "Audio/Sink", {
++  ["api.alsa.card.longname"] = "HDMI \xE2\x82",
++})
++
++SimpleEventHook {
++  name = "test-default-nodes/rescan-utf8",
++  before = "default-nodes/find-best-default-node",
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "=", "select-default-node" },
++      Constraint { "default-node.type", "=", "audio.sink" },
++    },
++  },
++  execute = function (event)
++    local available_nodes = event:get_data ("available-nodes")
++    assert (available_nodes ~= nil)
++
++    local found = {}
++    for _, props in ipairs (available_nodes:parse ()) do
++      local name = props ["node.name"]
++      if expected [name] ~= nil then
++        assert (props ["api.alsa.card.longname"] == expected [name],
++            "invalid UTF-8 was not sanitized correctly for " .. name)
++        assert (props ["media.class"] == "Audio/Sink")
++        found [name] = true
++      end
++    end
++
++    for name, _ in pairs (expected) do
++      if not found [name] then
++        return
++      end
++    end
++
++    Script:finish_activation ()
++  end,
++}:register ()

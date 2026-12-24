@@ -1,0 +1,127 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Wed, 23 Dec 2026 18:54:10 +0800
+Subject: test(default-nodes): cover DN-R-03 rescan event order
+
+Verify that one default-node rescan emits select-default-node events for
+audio.sink, audio.source and video.source in that order.
+
+Check the default-node.type property and available-nodes JSON array for
+each event, including sink and source candidate directions and ensuring
+that audio candidates do not leak into the video.source selection.
+---
+ tests/scripts/meson.build                          |  7 ++
+ .../06-test-default-nodes-rescan-event-order.lua   | 90 ++++++++++++++++++++++
+ 2 files changed, 97 insertions(+)
+ create mode 100644 tests/scripts/scripts/06-test-default-nodes-rescan-event-order.lua
+
+diff --git a/tests/scripts/meson.build b/tests/scripts/meson.build
+index 1945603..c244572 100644
+--- a/tests/scripts/meson.build
++++ b/tests/scripts/meson.build
+@@ -177,3 +177,10 @@ test(
+   args: ['script-tests', '05-test-default-nodes-rescan-metadata-route-triggers.lua'],
+   env: common_env,
+ )
++
++test(
++  'test-default-nodes-rescan-event-order',
++  script_tester,
++  args: ['script-tests', '06-test-default-nodes-rescan-event-order.lua'],
++  env: common_env,
++)
+diff --git a/tests/scripts/scripts/06-test-default-nodes-rescan-event-order.lua b/tests/scripts/scripts/06-test-default-nodes-rescan-event-order.lua
+new file mode 100644
+index 0000000..41e4790
+--- /dev/null
++++ b/tests/scripts/scripts/06-test-default-nodes-rescan-event-order.lua
+@@ -0,0 +1,90 @@
++-- WirePlumber
++--
++-- SPDX-License-Identifier: MIT
++
++-- Verify that one rescan emits audio.sink, audio.source and video.source in
++-- order, with independent available-node arrays and correct directions.
++
++local tu = require ("test-utils")
++
++Script.async_activation = true
++
++local source = Plugin.find ("standard-event-source")
++assert (source ~= nil)
++
++local baseline_ready = false
++local running = false
++local order = {}
++
++local function has_node (event, name)
++  local available_nodes = event:get_data ("available-nodes")
++  assert (available_nodes ~= nil and available_nodes:is_array ())
++  for _, props in ipairs (available_nodes:parse ()) do
++    if props ["node.name"] == name then
++      return true
++    end
++  end
++  return false
++end
++
++SimpleEventHook {
++  name = "test-default-nodes/rescan-event-order-select",
++  before = "default-nodes/find-best-default-node",
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "=", "select-default-node" },
++    },
++  },
++  execute = function (event)
++    if not running then
++      return
++    end
++
++    local node_type = event:get_properties () ["default-node.type"]
++    assert (event:get_properties () ["event.subject.type"] == nil)
++    table.insert (order, node_type)
++
++    if node_type == "audio.sink" then
++      assert (has_node (event, "event-order-sink"))
++      assert (not has_node (event, "event-order-source"))
++    elseif node_type == "audio.source" then
++      assert (has_node (event, "event-order-source"))
++    elseif node_type == "video.source" then
++      assert (not has_node (event, "event-order-sink"))
++      assert (not has_node (event, "event-order-source"))
++    else
++      error ("unexpected default-node.type: " .. tostring (node_type))
++    end
++
++    if #order == 3 then
++      assert (order [1] == "audio.sink")
++      assert (order [2] == "audio.source")
++      assert (order [3] == "video.source")
++      running = false
++      Script:finish_activation ()
++    end
++  end,
++}:register ()
++
++SimpleEventHook {
++  name = "test-default-nodes/rescan-event-order-baseline",
++  after = "default-nodes/rescan",
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "=", "rescan-for-default-nodes" },
++    },
++  },
++  execute = function (event)
++    if not baseline_ready and tu.linkablesReady () then
++      baseline_ready = true
++      Core.idle_add (function ()
++        running = true
++        source:call ("schedule-rescan", "default-nodes")
++        return false
++      end)
++    end
++  end,
++}:register ()
++
++tu.createDeviceNode ("event-order-sink", "Audio/Sink")
++tu.createDeviceNode ("event-order-source", "Audio/Source")

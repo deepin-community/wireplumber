@@ -1,0 +1,356 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Wed, 23 Dec 2026 18:42:28 +0800
+Subject: test(default-nodes): cover DN-R-04 candidate filtering
+
+Exercise default-node candidate collection for Audio/Sink, Audio/Source,
+Audio/Duplex and virtual source nodes with different port directions.
+
+Add a controlled test Device to verify Route and EnumRoute availability,
+including unavailable routes, fallback to another available route, devices
+without matching routes and nodes without an associated Device.
+---
+ tests/script-tester.c                              | 118 +++++++++++++++
+ tests/scripts/meson.build                          |   7 +
+ .../02-test-default-nodes-rescan-candidates.lua    | 163 +++++++++++++++++++++
+ 3 files changed, 288 insertions(+)
+ create mode 100644 tests/scripts/scripts/02-test-default-nodes-rescan-candidates.lua
+
+diff --git a/tests/script-tester.c b/tests/script-tester.c
+index e89e76b..fc4fa88 100644
+--- a/tests/script-tester.c
++++ b/tests/script-tester.c
+@@ -20,11 +20,14 @@ struct _WpScriptTester
+ {
+   WpPlugin parent;
+   struct pw_stream *stream;
++  WpDevice *test_device;
+   ScriptRunnerFixture *test_fixture;
+ };
+ 
+ enum {
+   ACTION_CREATE_STREAM_NODE,
++  ACTION_CREATE_TEST_DEVICE,
++  ACTION_ADD_TEST_DEVICE_PARAM,
+   N_SIGNALS
+ };
+ 
+@@ -43,6 +46,81 @@ G_DECLARE_FINAL_TYPE (WpScriptTester, wp_script_tester,
+     WP, SCRIPT_TESTER, WpPlugin)
+ G_DEFINE_TYPE (WpScriptTester, wp_script_tester, WP_TYPE_PLUGIN)
+ 
++/* WpDevice's instance struct is private. Mirror its single parent field so
++ * the test fixture can provide a local Device with controlled parameters. */
++struct _WpDevice
++{
++  WpGlobalProxy parent;
++};
++
++#define WP_TYPE_TEST_DEVICE (wp_test_device_get_type ())
++G_DECLARE_FINAL_TYPE (WpTestDevice, wp_test_device, WP, TEST_DEVICE, WpDevice)
++
++struct _WpTestDevice
++{
++  WpDevice parent;
++  GHashTable *params;
++};
++
++static void wp_test_device_pipewire_object_init (WpPipewireObjectInterface *iface);
++G_DEFINE_TYPE_WITH_CODE (WpTestDevice, wp_test_device, WP_TYPE_DEVICE,
++    G_IMPLEMENT_INTERFACE (WP_TYPE_PIPEWIRE_OBJECT,
++        wp_test_device_pipewire_object_init))
++
++static WpIterator *
++wp_test_device_enum_params_sync (WpPipewireObject *object, const gchar *id,
++    WpSpaPod *filter)
++{
++  WpTestDevice *self = WP_TEST_DEVICE (object);
++  GPtrArray *params = g_hash_table_lookup (self->params, id);
++
++  if (params)
++    return wp_iterator_new_ptr_array (g_ptr_array_ref (params), WP_TYPE_SPA_POD);
++  return wp_iterator_new_ptr_array (
++      g_ptr_array_new_with_free_func ((GDestroyNotify) wp_spa_pod_unref),
++      WP_TYPE_SPA_POD);
++}
++
++static void
++wp_test_device_add_param (WpTestDevice *self, const gchar *id, WpSpaPod *param)
++{
++  GPtrArray *params = g_hash_table_lookup (self->params, id);
++
++  if (!params) {
++    params = g_ptr_array_new_with_free_func ((GDestroyNotify) wp_spa_pod_unref);
++    g_hash_table_insert (self->params, g_strdup (id), params);
++  }
++  g_ptr_array_add (params, wp_spa_pod_ref (param));
++}
++
++static void
++wp_test_device_init (WpTestDevice *self)
++{
++  self->params = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
++      (GDestroyNotify) g_ptr_array_unref);
++}
++
++static void
++wp_test_device_finalize (GObject *object)
++{
++  WpTestDevice *self = WP_TEST_DEVICE (object);
++
++  g_clear_pointer (&self->params, g_hash_table_unref);
++  G_OBJECT_CLASS (wp_test_device_parent_class)->finalize (object);
++}
++
++static void
++wp_test_device_class_init (WpTestDeviceClass *klass)
++{
++  G_OBJECT_CLASS (klass)->finalize = wp_test_device_finalize;
++}
++
++static void
++wp_test_device_pipewire_object_init (WpPipewireObjectInterface *iface)
++{
++  iface->enum_params_sync = wp_test_device_enum_params_sync;
++}
++
+ struct _ScriptRunnerFixture {
+   WpBaseTestFixture base;
+   WpScriptTester *plugin;
+@@ -112,6 +190,34 @@ wp_script_tester_create_stream (WpScriptTester *self, const gchar *stream_type,
+       params, 1);
+ }
+ 
++static void
++wp_script_tester_create_test_device (WpScriptTester *self,
++    WpProperties *properties)
++{
++  ScriptRunnerFixture *f = self->test_fixture;
++
++  g_assert_null (self->test_device);
++  self->test_device = g_object_new (WP_TYPE_TEST_DEVICE,
++      "core", f->base.core,
++      "global-properties", properties,
++      NULL);
++  wp_object_update_features (WP_OBJECT (self->test_device),
++      WP_PROXY_FEATURE_BOUND, 0);
++  wp_core_register_object (f->base.core, self->test_device);
++}
++
++static void
++wp_script_tester_add_test_device_param (WpScriptTester *self,
++    const gchar *param_name, WpSpaPod *param)
++{
++  g_assert_nonnull (self->test_device);
++  g_assert_true (g_str_equal (param_name, "Route") ||
++      g_str_equal (param_name, "EnumRoute"));
++  wp_test_device_add_param (WP_TEST_DEVICE (self->test_device),
++      param_name, param);
++  g_signal_emit_by_name (self->test_device, "params-changed", param_name);
++}
++
+ static void
+ wp_script_tester_set_property (GObject *object, guint property_id,
+   const GValue *value, GParamSpec *pspec)
+@@ -167,6 +273,18 @@ wp_script_tester_class_init (WpScriptTesterClass *klass)
+       (GCallback) wp_script_tester_restart_plugin,
+       NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+ 
++  signals [ACTION_CREATE_TEST_DEVICE] = g_signal_new_class_handler (
++      "create-test-device", G_TYPE_FROM_CLASS (klass),
++      G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
++      (GCallback) wp_script_tester_create_test_device,
++      NULL, NULL, NULL, G_TYPE_NONE, 1, WP_TYPE_PROPERTIES);
++
++  signals [ACTION_ADD_TEST_DEVICE_PARAM] = g_signal_new_class_handler (
++      "add-test-device-param", G_TYPE_FROM_CLASS (klass),
++      G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
++      (GCallback) wp_script_tester_add_test_device_param,
++      NULL, NULL, NULL, G_TYPE_NONE, 2, G_TYPE_STRING, WP_TYPE_SPA_POD);
++
+ }
+ 
+ static void
+diff --git a/tests/scripts/meson.build b/tests/scripts/meson.build
+index df0bf71..7670d9e 100644
+--- a/tests/scripts/meson.build
++++ b/tests/scripts/meson.build
+@@ -149,3 +149,10 @@ test(
+   args: ['script-tests', '01-test-default-nodes-rescan-utf8.lua'],
+   env: common_env,
+ )
++
++test(
++  'test-default-nodes-rescan-candidates',
++  script_tester,
++  args: ['script-tests', '02-test-default-nodes-rescan-candidates.lua'],
++  env: common_env,
++)
+diff --git a/tests/scripts/scripts/02-test-default-nodes-rescan-candidates.lua b/tests/scripts/scripts/02-test-default-nodes-rescan-candidates.lua
+new file mode 100644
+index 0000000..3fb562f
+--- /dev/null
++++ b/tests/scripts/scripts/02-test-default-nodes-rescan-candidates.lua
+@@ -0,0 +1,163 @@
++-- WirePlumber
++--
++-- SPDX-License-Identifier: MIT
++
++-- Verify media class, port direction and route availability filtering through
++-- real select-default-node events. A local fake Device supplies controlled
++-- Route and EnumRoute parameters without requiring ALSA hardware.
++
++local tu = require ("test-utils")
++
++Script.async_activation = true
++
++local device_id = tostring (Id.INVALID)
++local plugin = tu.script_tester_plugin
++
++plugin:call ("create-test-device", Properties {
++  ["device.name"] = "rescan-test-device",
++})
++
++local function route (id, device, available)
++  return Pod.Object {
++    "Spa:Pod:Object:Param:Route", id,
++    device = device,
++    available = available,
++  }
++end
++
++local function enum_route (device, available)
++  return Pod.Object {
++    "Spa:Pod:Object:Param:Route", "EnumRoute",
++    devices = Pod.Array { "Spa:Int", device },
++    available = available,
++  }
++end
++
++plugin:call ("add-test-device-param", "Route", route ("Route", 1, "no"))
++plugin:call ("add-test-device-param", "Route", route ("Route", 2, "unknown"))
++plugin:call ("add-test-device-param", "EnumRoute", enum_route (3, "no"))
++plugin:call ("add-test-device-param", "EnumRoute", enum_route (4, "no"))
++plugin:call ("add-test-device-param", "EnumRoute", enum_route (4, "yes"))
++plugin:call ("add-test-device-param", "EnumRoute", enum_route (99, "no"))
++
++local expected = {
++  ["audio.sink"] = {
++    sink = true,
++    ["duplex-input"] = true,
++    ["route-unknown"] = true,
++    ["enum-route-fallback"] = true,
++    ["pro-audio"] = true,
++    ["missing-device"] = true,
++  },
++  ["audio.source"] = {
++    source = true,
++    ["duplex-output"] = true,
++    ["virtual-source"] = true,
++    ["sink-output-port"] = true,
++    -- Null sinks expose monitor output ports and therefore also satisfy the
++    -- source candidate direction check.
++    sink = true,
++    ["duplex-input"] = true,
++    ["route-unknown"] = true,
++    ["enum-route-fallback"] = true,
++    ["pro-audio"] = true,
++    ["missing-device"] = true,
++  },
++  ["video.source"] = {},
++}
++
++local function create (name, media_class, factory, route_device)
++  local props = {
++    ["factory.name"] = factory,
++    ["test.rescan.candidate"] = name,
++  }
++  if route_device then
++    props ["device.id"] = device_id
++    props ["card.profile.device"] = tostring (route_device)
++  end
++  tu.createDeviceNode (name, media_class, props)
++end
++
++create ("sink", "Audio/Sink", "support.null-audio-sink")
++create ("source", "Audio/Source", "audiotestsrc")
++create ("duplex-input", "Audio/Duplex", "support.null-audio-sink")
++create ("duplex-output", "Audio/Duplex", "audiotestsrc")
++create ("virtual-source", "Audio/Source/Virtual", "audiotestsrc")
++create ("sink-output-port", "Audio/Sink", "audiotestsrc")
++create ("unmatched-class", "Audio/Input", "support.null-audio-sink")
++create ("route-no", "Audio/Sink", "support.null-audio-sink", 1)
++create ("route-unknown", "Audio/Sink", "support.null-audio-sink", 2)
++create ("enum-route-no", "Audio/Sink", "support.null-audio-sink", 3)
++create ("enum-route-fallback", "Audio/Sink", "support.null-audio-sink", 4)
++create ("pro-audio", "Audio/Sink", "support.null-audio-sink", 5)
++tu.createDeviceNode ("missing-device", "Audio/Sink", {
++  ["device.id"] = "123456",
++  ["card.profile.device"] = "1",
++  ["test.rescan.candidate"] = "missing-device",
++})
++
++local ready = false
++
++SimpleEventHook {
++  name = "test-default-nodes/rescan-candidates-ready",
++  after = "linkable-added@test-utils-linking",
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "=", "session-item-added" },
++      Constraint { "event.session-item.interface", "=", "linkable" },
++      Constraint { "item.factory.name", "c", "si-audio-adapter", "si-node" },
++    },
++  },
++  execute = function (event)
++    if not ready and tu.linkablesReady () then
++      ready = true
++      event:get_source ():call ("schedule-rescan", "default-nodes")
++    end
++  end,
++}:register ()
++
++local function matches (event, wanted)
++  if not ready then
++    return false
++  end
++
++  local available_nodes = event:get_data ("available-nodes")
++  assert (available_nodes ~= nil)
++
++  local actual = {}
++  local wanted_names = {}
++  for _, props in ipairs (available_nodes:parse ()) do
++    local name = props ["test.rescan.candidate"]
++    if name then
++      table.insert (actual, name)
++    end
++  end
++  for name in pairs (wanted) do
++    table.insert (wanted_names, name)
++  end
++  table.sort (actual)
++  table.sort (wanted_names)
++  assert (table.concat (actual, ",") == table.concat (wanted_names, ","),
++      "candidate mismatch; got [" .. table.concat (actual, ",") ..
++      "], wanted [" .. table.concat (wanted_names, ",") .. "]")
++  return true
++end
++
++SimpleEventHook {
++  name = "test-default-nodes/rescan-candidates",
++  before = "default-nodes/find-best-default-node",
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "=", "select-default-node" },
++    },
++  },
++  execute = function (event)
++    local node_type = event:get_properties () ["default-node.type"]
++    if expected [node_type] and matches (event, expected [node_type]) then
++      expected [node_type] = nil
++    end
++    if next (expected) == nil then
++      Script:finish_activation ()
++    end
++  end,
++}:register ()
