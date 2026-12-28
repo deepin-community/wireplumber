@@ -1,0 +1,160 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Thu, 24 Dec 2026 20:55:32 +0800
+Subject: test(default-nodes): cover DN-BEST-01 route cutoff
+
+Exercise the early return for an already selected route priority above
+15000 through real select-default-node events.
+
+Use both malformed available-node JSON and a valid candidate with a much
+higher session priority. Verify that the existing node, session priority
+and route priority remain unchanged, proving that candidates are not
+parsed or scanned on this path.
+---
+ tests/scripts/meson.build                          |   7 ++
+ .../scripts/08-test-default-nodes-find-best.lua    | 122 +++++++++++++++++++++
+ 2 files changed, 129 insertions(+)
+ create mode 100644 tests/scripts/scripts/08-test-default-nodes-find-best.lua
+
+diff --git a/tests/scripts/meson.build b/tests/scripts/meson.build
+index 593df58..6fa2564 100644
+--- a/tests/scripts/meson.build
++++ b/tests/scripts/meson.build
+@@ -191,3 +191,10 @@ test(
+   args: ['script-tests', '07-test-default-nodes-find-selected.lua', 'script-tests-default-nodes'],
+   env: common_env,
+ )
++
++test(
++  'test-default-nodes-find-best',
++  script_tester,
++  args: ['script-tests', '08-test-default-nodes-find-best.lua', 'script-tests-default-nodes'],
++  env: common_env,
++)
+diff --git a/tests/scripts/scripts/08-test-default-nodes-find-best.lua b/tests/scripts/scripts/08-test-default-nodes-find-best.lua
+new file mode 100644
+index 0000000..b62fcfe
+--- /dev/null
++++ b/tests/scripts/scripts/08-test-default-nodes-find-best.lua
+@@ -0,0 +1,122 @@
++-- WirePlumber
++--
++-- SPDX-License-Identifier: MIT
++
++-- Verify best-default-node selection priorities, filtering and tie handling.
++
++local tu = require ("test-utils")
++
++Script.async_activation = true
++
++local source = Plugin.find ("standard-event-source")
++assert (source ~= nil)
++
++local function candidate (name, props)
++  local p = {
++    ["node.name"] = name,
++    ["media.class"] = "Audio/Sink",
++  }
++  for k, v in pairs (props or {}) do
++    p [k] = v
++  end
++  return Json.Object (p)
++end
++
++local cases = {
++  {
++    available_raw = "{ invalid available nodes",
++    initial_node = "preselected-sink",
++    initial_priority = 40,
++    initial_route_priority = 15001,
++    expected_node = "preselected-sink",
++    expected_priority = 40,
++    expected_route_priority = 15001,
++  },
++  {
++    available = {
++      candidate ("very-high-priority-sink", {
++        ["priority.session"] = "999999",
++      }),
++    },
++    initial_node = "preselected-sink",
++    initial_priority = 40,
++    initial_route_priority = 15001,
++    expected_node = "preselected-sink",
++    expected_priority = 40,
++    expected_route_priority = 15001,
++  },
++}
++
++local current_case = 0
++local completed_cases = 0
++local run_next
++
++run_next = function ()
++  current_case = current_case + 1
++  if current_case > #cases then
++    assert (completed_cases == #cases)
++    Script:finish_activation ()
++    return
++  end
++
++  local case = cases [current_case]
++  local event = source:call ("create-event", "select-default-node", nil,
++      Properties {
++        ["default-node.type"] = case.node_type or "audio.sink",
++        ["test.find-best.sequence"] = tostring (current_case),
++      })
++  if case.available_raw then
++    event:set_data ("available-nodes", Json.Raw (case.available_raw))
++  else
++    event:set_data ("available-nodes", Json.Array (case.available or {}))
++  end
++  if case.initial_node then
++    event:set_data ("selected-node", case.initial_node)
++  end
++  if case.initial_priority then
++    event:set_data ("selected-node-priority", case.initial_priority)
++  end
++  if case.initial_route_priority then
++    event:set_data ("selected-route-priority", case.initial_route_priority)
++  end
++
++  EventDispatcher.push_event (event)
++end
++
++SimpleEventHook {
++  name = "test-default-nodes/find-best",
++  after = "default-nodes/find-best-default-node",
++  before = "default-nodes/apply-default-node",
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "=", "select-default-node" },
++      Constraint { "test.find-best.sequence", "+" },
++    },
++  },
++  execute = function (event)
++    local index = tonumber (event:get_properties () ["test.find-best.sequence"])
++    local case = cases [index]
++    assert (case ~= nil and index == current_case)
++    assert (event:get_data ("selected-node") == case.expected_node,
++        "unexpected selected node in case " .. index)
++    assert (event:get_data ("selected-node-priority") == case.expected_priority,
++        "unexpected selected priority in case " .. index)
++    assert (event:get_data ("selected-route-priority") ==
++        case.expected_route_priority,
++        "unexpected selected route priority in case " .. index)
++
++    completed_cases = completed_cases + 1
++    assert (completed_cases == current_case)
++
++    event:stop_processing ()
++    Core.idle_add (function ()
++      run_next ()
++      return false
++    end)
++  end,
++}:register ()
++
++Core.idle_add (function ()
++  run_next ()
++  return false
++end)

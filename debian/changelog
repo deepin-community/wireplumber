@@ -1,3 +1,15 @@
+wireplumber (0.5.14-1deepin9) unstable; urgency=medium
+
+  * test(scripts): isolate component profiles by test domain
+  * test(default-nodes): cover DN-SEL-01 configured priority
+  * test(default-nodes): cover DN-SEL-02 selection boundaries
+  * test(default-nodes): cover DN-BEST-01 route cutoff
+  * test(default-nodes): cover DN-BEST-02 candidate priorities
+  * test(default-nodes): cover DN-BEST-03 source filtering
+  * test(default-nodes): cover DN-BEST-04 empty and ties
+
+ -- qaqland <anguoli@uniontech.com>  Mon, 28 Dec 2026 13:19:09 +0800
+
 wireplumber (0.5.14-1deepin8) unstable; urgency=medium
 
   * test(default-nodes): cover DN-R-UOS-UTF8-01 invalid UTF-8 candidates

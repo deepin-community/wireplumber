@@ -1,0 +1,114 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Thu, 24 Dec 2026 20:30:14 +0800
+Subject: test(default-nodes): cover DN-SEL-02 selection boundaries
+
+Exercise strict priority replacement and malformed configured Metadata
+through real select-default-node events.
+
+Check that a configured candidate replaces the current selection only
+when its boosted priority is strictly higher. Higher and equal priority
+selections are preserved. Also verify that configured JSON without a
+name and malformed JSON leave selection data unchanged without
+interrupting event processing.
+---
+ .../07-test-default-nodes-find-selected.lua        | 73 +++++++++++++++++++++-
+ 1 file changed, 71 insertions(+), 2 deletions(-)
+
+diff --git a/tests/scripts/scripts/07-test-default-nodes-find-selected.lua b/tests/scripts/scripts/07-test-default-nodes-find-selected.lua
+index 1b7bdc0..9cf873a 100644
+--- a/tests/scripts/scripts/07-test-default-nodes-find-selected.lua
++++ b/tests/scripts/scripts/07-test-default-nodes-find-selected.lua
+@@ -2,8 +2,8 @@
+ --
+ -- SPDX-License-Identifier: MIT
+ 
+--- Verify that the configured default node receives a boosted session priority
+--- only when it is present in the available-node candidates.
++-- Verify configured-node priority boosting, strict replacement and safe
++-- handling of unavailable candidates and malformed configured Metadata.
+ 
+ local tu = require ("test-utils")
+ 
+@@ -53,6 +53,73 @@ local cases = {
+       },
+     },
+   },
++  {
++    configured = "configured-sink",
++    available = {
++      Json.Object {
++        ["node.name"] = "configured-sink",
++        ["priority.session"] = "100",
++      },
++    },
++    initial_node = "lower-priority-sink",
++    initial_priority = 30099,
++    expected_node = "configured-sink",
++    expected_priority = 30100,
++  },
++  {
++    configured = "configured-sink",
++    available = {
++      Json.Object {
++        ["node.name"] = "configured-sink",
++        ["priority.session"] = "100",
++      },
++    },
++    initial_node = "higher-priority-sink",
++    initial_priority = 30101,
++    expected_node = "higher-priority-sink",
++    expected_priority = 30101,
++  },
++  {
++    configured = "configured-sink",
++    available = {
++      Json.Object {
++        ["node.name"] = "configured-sink",
++        ["priority.session"] = "100",
++      },
++    },
++    initial_node = "equal-priority-sink",
++    initial_priority = 30100,
++    expected_node = "equal-priority-sink",
++    expected_priority = 30100,
++  },
++  {
++    configured_json = Json.Object {
++      ["description"] = "missing the configured node name",
++    }:to_string (),
++    available = {
++      Json.Object {
++        ["node.name"] = "configured-sink",
++        ["priority.session"] = "100",
++      },
++    },
++    initial_node = "missing-name-sink",
++    initial_priority = 200,
++    expected_node = "missing-name-sink",
++    expected_priority = 200,
++  },
++  {
++    configured_json = "{ invalid JSON",
++    available = {
++      Json.Object {
++        ["node.name"] = "configured-sink",
++        ["priority.session"] = "100",
++      },
++    },
++    initial_node = "invalid-json-sink",
++    initial_priority = 200,
++    expected_node = "invalid-json-sink",
++    expected_priority = 200,
++  },
+ }
+ 
+ local current_case = 0
+@@ -71,6 +138,8 @@ run_next = function ()
+   if case.configured then
+     tu.default_metadata:set (0, key, "Spa:String:JSON",
+         Json.Object { ["name"] = case.configured }:to_string ())
++  elseif case.configured_json then
++    tu.default_metadata:set (0, key, "Spa:String:JSON", case.configured_json)
+   else
+     tu.default_metadata:set (0, key, nil, nil)
+   end

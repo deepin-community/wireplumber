@@ -1,0 +1,103 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Thu, 24 Dec 2026 20:56:12 +0800
+Subject: test(default-nodes): cover DN-BEST-02 candidate priorities
+
+Exercise candidate ordering with controlled session, driver and Route
+priorities driven through select-default-node events.
+
+Verify that higher session priority wins over Route priority and that
+higher Route priority breaks session ties. Also check priority.driver
+fallback when priority.session is absent. Assert selected-node,
+selected-node-priority and selected-route-priority after each scenario.
+---
+ .../scripts/08-test-default-nodes-find-best.lua    | 70 ++++++++++++++++++++++
+ 1 file changed, 70 insertions(+)
+
+diff --git a/tests/scripts/scripts/08-test-default-nodes-find-best.lua b/tests/scripts/scripts/08-test-default-nodes-find-best.lua
+index b62fcfe..8bca14c 100644
+--- a/tests/scripts/scripts/08-test-default-nodes-find-best.lua
++++ b/tests/scripts/scripts/08-test-default-nodes-find-best.lua
+@@ -11,6 +11,23 @@ Script.async_activation = true
+ local source = Plugin.find ("standard-event-source")
+ assert (source ~= nil)
+ 
++local device_id = tostring (Id.INVALID)
++local plugin = tu.script_tester_plugin
++plugin:call ("create-test-device", Properties {
++  ["device.name"] = "find-best-test-device",
++})
++
++local function add_route (device, priority)
++  plugin:call ("add-test-device-param", "Route", Pod.Object {
++    "Spa:Pod:Object:Param:Route", "Route",
++    device = device,
++    priority = priority,
++  })
++end
++
++add_route (1, 100)
++add_route (2, 200)
++
+ local function candidate (name, props)
+   local p = {
+     ["node.name"] = name,
+@@ -45,6 +62,59 @@ local cases = {
+     expected_priority = 40,
+     expected_route_priority = 15001,
+   },
++  {
++    available = {
++      candidate ("high-route-low-session", {
++        ["priority.session"] = "100",
++        ["device.id"] = device_id,
++        ["card.profile.device"] = "2",
++      }),
++      candidate ("low-route-high-session", {
++        ["priority.session"] = "101",
++        ["device.id"] = device_id,
++        ["card.profile.device"] = "1",
++      }),
++    },
++    initial_node = "initial-sink",
++    initial_priority = 10,
++    initial_route_priority = 0,
++    expected_node = "low-route-high-session",
++    expected_priority = 101,
++    expected_route_priority = 100,
++  },
++  {
++    available = {
++      candidate ("no-route-sink", {
++        ["priority.session"] = "100",
++      }),
++      candidate ("low-route-sink", {
++        ["priority.session"] = "100",
++        ["device.id"] = device_id,
++        ["card.profile.device"] = "1",
++      }),
++      candidate ("high-route-sink", {
++        ["priority.session"] = "100",
++        ["device.id"] = device_id,
++        ["card.profile.device"] = "2",
++      }),
++    },
++    expected_node = "high-route-sink",
++    expected_priority = 100,
++    expected_route_priority = 200,
++  },
++  {
++    available = {
++      candidate ("session-priority-sink", {
++        ["priority.session"] = "50",
++      }),
++      candidate ("driver-priority-sink", {
++        ["priority.driver"] = "75",
++      }),
++    },
++    expected_node = "driver-priority-sink",
++    expected_priority = 75,
++    expected_route_priority = 0,
++  },
+ }
+ 
+ local current_case = 0
