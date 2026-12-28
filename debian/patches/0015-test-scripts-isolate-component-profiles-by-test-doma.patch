@@ -1,0 +1,426 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Thu, 24 Dec 2026 20:26:05 +0800
+Subject: test(scripts): isolate component profiles by test domain
+
+Load script test components through explicit default-nodes and linking
+profiles instead of hardcoding every component in load_components().
+
+Declare component features and dependencies in the test configuration so
+default-nodes tests no longer load linking hooks, while linking tests
+retain their default-nodes dependencies. Pass the selected profile from
+each Meson test registration and move default Metadata arguments into
+the component declaration.
+---
+ tests/script-tester.c                 |  38 +---------
+ tests/scripts/config/wireplumber.conf | 129 ++++++++++++++++++++++++++++++++++
+ tests/scripts/meson.build             |  50 ++++++-------
+ 3 files changed, 157 insertions(+), 60 deletions(-)
+
+diff --git a/tests/script-tester.c b/tests/script-tester.c
+index 4f6818f..b6b7a17 100644
+--- a/tests/script-tester.c
++++ b/tests/script-tester.c
+@@ -384,14 +384,7 @@ on_plugin_loaded (WpCore * core, GAsyncResult * res, ScriptRunnerFixture *f)
+ static void
+ load_component (ScriptRunnerFixture *f, const gchar *name, const gchar *type)
+ {
+-  g_autoptr (WpSpaJson) arguments = NULL;
+-
+-  if (g_str_equal (name, "metadata.lua")) {
+-    arguments = wp_spa_json_new_object ("metadata.name", "s", "default",
+-        NULL);
+-  }
+-
+-  wp_core_load_component (f->base.core, name, type, arguments, NULL, NULL,
++  wp_core_load_component (f->base.core, name, type, NULL, NULL, NULL,
+       (GAsyncReadyCallback) on_plugin_loaded, f);
+   g_main_loop_run (f->base.loop);
+ }
+@@ -409,9 +402,6 @@ script_run (ScriptRunnerFixture *f, gconstpointer argv)
+ static void
+ load_components (ScriptRunnerFixture *f, gconstpointer argv)
+ {
+-  g_autoptr (WpPlugin) plugin = NULL;
+-  g_autoptr (GError) error = NULL;
+-  g_autofree gchar *pluginname = NULL;
+   gchar **args = (gchar **) argv;
+   gchar *test_suite = args [1];
+   /* TODO: we could do some more stuff here to provide the test script with an
+@@ -424,30 +414,8 @@ load_components (ScriptRunnerFixture *f, gconstpointer argv)
+ 
+   if (g_str_equal (test_suite, "script-tests")) {
+ 
+-    load_component (f, "libwireplumber-module-standard-event-source", "module");
+-
+-    load_component (f, "libwireplumber-module-si-audio-adapter", "module");
+-    load_component (f, "libwireplumber-module-si-standard-link", "module");
+-
+-    load_component (f, "default-nodes/apply-default-node.lua", "script/lua");
+-    load_component (f, "default-nodes/state-default-nodes.lua", "script/lua");
+-    load_component (f, "default-nodes/find-best-default-node.lua", "script/lua");
+-    load_component (f, "default-nodes/rescan.lua", "script/lua");
+-
+-    load_component (f, "metadata.lua", "script/lua");
+-    load_component (f, "libwireplumber-module-default-nodes-api", "module");
+-
+-    load_component (f, "node/create-item.lua", "script/lua");
+-
+-    load_component (f, "linking/find-best-target.lua", "script/lua");
+-    load_component (f, "linking/find-default-target.lua", "script/lua");
+-    load_component (f, "linking/find-defined-target.lua", "script/lua");
+-    load_component (f, "linking/find-filter-target.lua", "script/lua");
+-    load_component (f, "linking/find-media-role-target.lua", "script/lua");
+-    load_component (f, "linking/get-filter-from-target.lua", "script/lua");
+-    load_component (f, "linking/link-target.lua", "script/lua");
+-    load_component (f, "linking/prepare-link.lua", "script/lua");
+-    load_component (f, "linking/rescan.lua", "script/lua");
++    g_assert_nonnull (args [3]);
++    load_component (f, args [3], "profile");
+ 
+     {
+       g_autoptr (WpTestServerLocker) lock =
+diff --git a/tests/scripts/config/wireplumber.conf b/tests/scripts/config/wireplumber.conf
+index 06a50b5..cd0c0bf 100644
+--- a/tests/scripts/config/wireplumber.conf
++++ b/tests/scripts/config/wireplumber.conf
+@@ -8,6 +8,135 @@ context.modules = [
+     { name = libpipewire-module-adapter }
+ ]
+ 
++# Select the smallest component set needed by each script test suite. New
++# production hooks should be added to a specific policy, not loaded globally.
++wireplumber.profiles = {
++  script-tests-default-nodes = {
++    policy.default-nodes = required
++  }
++  script-tests-linking = {
++    policy.linking.standard = required
++  }
++}
++
++wireplumber.components = [
++  {
++    name = libwireplumber-module-standard-event-source, type = module
++    provides = support.standard-event-source
++  }
++  {
++    name = libwireplumber-module-si-audio-adapter, type = module
++    provides = si.audio-adapter
++  }
++  {
++    name = libwireplumber-module-si-standard-link, type = module
++    provides = si.standard-link
++  }
++  {
++    type = virtual, provides = test.graph-base
++    requires = [
++      support.standard-event-source,
++      si.audio-adapter,
++      si.standard-link,
++    ]
++  }
++
++  {
++    name = default-nodes/apply-default-node.lua, type = script/lua
++    provides = hooks.default-nodes.apply
++  }
++  {
++    name = default-nodes/state-default-nodes.lua, type = script/lua
++    provides = hooks.default-nodes.state
++  }
++  {
++    name = default-nodes/find-best-default-node.lua, type = script/lua
++    provides = hooks.default-nodes.find-best
++  }
++  {
++    name = default-nodes/rescan.lua, type = script/lua
++    provides = hooks.default-nodes.rescan
++  }
++  {
++    name = metadata.lua, type = script/lua
++    arguments = { metadata.name = default }
++    provides = metadata.default
++  }
++  {
++    name = libwireplumber-module-default-nodes-api, type = module
++    provides = api.default-nodes
++  }
++  {
++    name = node/create-item.lua, type = script/lua
++    provides = hooks.node.create-session-item
++  }
++  {
++    type = virtual, provides = policy.default-nodes
++    requires = [
++      test.graph-base,
++      hooks.default-nodes.apply,
++      hooks.default-nodes.state,
++      hooks.default-nodes.find-best,
++      hooks.default-nodes.rescan,
++      metadata.default,
++      api.default-nodes,
++      hooks.node.create-session-item,
++    ]
++  }
++
++  {
++    name = linking/find-best-target.lua, type = script/lua
++    provides = hooks.linking.target.find-best
++  }
++  {
++    name = linking/find-default-target.lua, type = script/lua
++    provides = hooks.linking.target.find-default
++  }
++  {
++    name = linking/find-defined-target.lua, type = script/lua
++    provides = hooks.linking.target.find-defined
++  }
++  {
++    name = linking/find-filter-target.lua, type = script/lua
++    provides = hooks.linking.target.find-filter
++  }
++  {
++    name = linking/find-media-role-target.lua, type = script/lua
++    provides = hooks.linking.target.find-media-role
++  }
++  {
++    name = linking/get-filter-from-target.lua, type = script/lua
++    provides = hooks.linking.target.get-filter-from
++  }
++  {
++    name = linking/link-target.lua, type = script/lua
++    provides = hooks.linking.target.link
++  }
++  {
++    name = linking/prepare-link.lua, type = script/lua
++    provides = hooks.linking.target.prepare-link
++  }
++  {
++    name = linking/rescan.lua, type = script/lua
++    provides = hooks.linking.rescan
++  }
++  {
++    type = virtual, provides = policy.linking.standard
++    requires = [
++      policy.default-nodes,
++      hooks.linking.target.find-best,
++      hooks.linking.target.find-default,
++      hooks.linking.target.find-defined,
++      hooks.linking.target.find-filter,
++      hooks.linking.target.find-media-role,
++      hooks.linking.target.get-filter-from,
++      hooks.linking.target.link,
++      hooks.linking.target.prepare-link,
++      hooks.linking.rescan,
++    ]
++  }
++]
++
+ wireplumber.settings.schema = {
+   ## Bluetooth
+   bluetooth.use-persistent-storage = {
+diff --git a/tests/scripts/meson.build b/tests/scripts/meson.build
+index c244572..3957c73 100644
+--- a/tests/scripts/meson.build
++++ b/tests/scripts/meson.build
+@@ -12,126 +12,126 @@ script_tester = executable('script-tester',
+ test(
+   'test-linking-non-default-device-node',
+   script_tester,
+-  args: ['script-tests', '00-test-linking-non-default-device-node.lua'],
++  args: ['script-tests', '00-test-linking-non-default-device-node.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-non-default-device-node-capture',
+   script_tester,
+-  args: ['script-tests', '01-test-linking-non-default-device-node-capture.lua'],
++  args: ['script-tests', '01-test-linking-non-default-device-node-capture.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-default-device-node',
+   script_tester,
+-  args: ['script-tests', '02-test-linking-default-device-node.lua'],
++  args: ['script-tests', '02-test-linking-default-device-node.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-default-device-node-capture',
+   script_tester,
+-  args: ['script-tests', '03-test-linking-default-device-node-capture.lua'],
++  args: ['script-tests', '03-test-linking-default-device-node-capture.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-object-string',
+   script_tester,
+-  args: ['script-tests', '04-test-linking-defined-device-node-target-object-string.lua'],
++  args: ['script-tests', '04-test-linking-defined-device-node-target-object-string.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-object-int',
+   script_tester,
+-  args: ['script-tests', '05-test-linking-defined-device-node-target-object-int.lua'],
++  args: ['script-tests', '05-test-linking-defined-device-node-target-object-int.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-object-name',
+   script_tester,
+-  args: ['script-tests', '06-test-linking-defined-device-node-target-object-name.lua'],
++  args: ['script-tests', '06-test-linking-defined-device-node-target-object-name.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-object-string-capture',
+   script_tester,
+-  args: ['script-tests', '07-test-linking-defined-device-node-target-object-string-capture.lua'],
++  args: ['script-tests', '07-test-linking-defined-device-node-target-object-string-capture.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-object-int-capture',
+   script_tester,
+-  args: ['script-tests', '08-test-linking-defined-device-node-target-object-int-capture.lua'],
++  args: ['script-tests', '08-test-linking-defined-device-node-target-object-int-capture.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-object-name-capture',
+   script_tester,
+-  args: ['script-tests', '09-test-linking-defined-device-node-target-object-name-capture.lua'],
++  args: ['script-tests', '09-test-linking-defined-device-node-target-object-name-capture.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-node-target',
+   script_tester,
+-  args: ['script-tests', '10-test-linking-defined-device-node-node-target.lua'],
++  args: ['script-tests', '10-test-linking-defined-device-node-node-target.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-node-target-capture',
+   script_tester,
+-  args: ['script-tests', '11-test-linking-defined-device-node-node-target-capture.lua'],
++  args: ['script-tests', '11-test-linking-defined-device-node-node-target-capture.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-node-metadata',
+   script_tester,
+-  args: ['script-tests', '12-test-linking-defined-device-node-target-node-metadata.lua'],
++  args: ['script-tests', '12-test-linking-defined-device-node-target-node-metadata.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-node-metadata-capture',
+   script_tester,
+-  args: ['script-tests', '13-test-linking-defined-device-node-target-node-metadata-capture.lua'],
++  args: ['script-tests', '13-test-linking-defined-device-node-target-node-metadata-capture.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-object-metadata',
+   script_tester,
+-  args: ['script-tests', '14-test-linking-defined-device-node-target-object-metadata.lua'],
++  args: ['script-tests', '14-test-linking-defined-device-node-target-object-metadata.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-object-metadata-capture',
+   script_tester,
+-  args: ['script-tests', '15-test-linking-defined-device-node-target-object-metadata-capture.lua'],
++  args: ['script-tests', '15-test-linking-defined-device-node-target-object-metadata-capture.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-object-int-metadata',
+   script_tester,
+-  args: ['script-tests', '16-test-linking-defined-device-node-target-object-int-metadata.lua'],
++  args: ['script-tests', '16-test-linking-defined-device-node-target-object-int-metadata.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-linking-defined-device-node-target-object-int-metadata-capture',
+   script_tester,
+-  args: ['script-tests', '17-test-linking-defined-device-node-target-object-int-metadata-capture.lua'],
++  args: ['script-tests', '17-test-linking-defined-device-node-target-object-int-metadata-capture.lua', 'script-tests-linking'],
+   env: common_env,
+ )
+ 
+@@ -139,48 +139,48 @@ test(
+ test(
+   '00-test-default-nodes-initial-metadata-update',
+   script_tester,
+-  args: ['script-tests', '00-test-default-nodes-initial-metadata-update.lua'],
++  args: ['script-tests', '00-test-default-nodes-initial-metadata-update.lua', 'script-tests-default-nodes'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-default-nodes-rescan-utf8',
+   script_tester,
+-  args: ['script-tests', '01-test-default-nodes-rescan-utf8.lua'],
++  args: ['script-tests', '01-test-default-nodes-rescan-utf8.lua', 'script-tests-default-nodes'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-default-nodes-rescan-candidates',
+   script_tester,
+-  args: ['script-tests', '02-test-default-nodes-rescan-candidates.lua'],
++  args: ['script-tests', '02-test-default-nodes-rescan-candidates.lua', 'script-tests-default-nodes'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-default-nodes-rescan-properties',
+   script_tester,
+-  args: ['script-tests', '03-test-default-nodes-rescan-properties.lua'],
++  args: ['script-tests', '03-test-default-nodes-rescan-properties.lua', 'script-tests-default-nodes'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-default-nodes-rescan-linkable-triggers',
+   script_tester,
+-  args: ['script-tests', '04-test-default-nodes-rescan-linkable-triggers.lua'],
++  args: ['script-tests', '04-test-default-nodes-rescan-linkable-triggers.lua', 'script-tests-default-nodes'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-default-nodes-rescan-metadata-route-triggers',
+   script_tester,
+-  args: ['script-tests', '05-test-default-nodes-rescan-metadata-route-triggers.lua'],
++  args: ['script-tests', '05-test-default-nodes-rescan-metadata-route-triggers.lua', 'script-tests-default-nodes'],
+   env: common_env,
+ )
+ 
+ test(
+   'test-default-nodes-rescan-event-order',
+   script_tester,
+-  args: ['script-tests', '06-test-default-nodes-rescan-event-order.lua'],
++  args: ['script-tests', '06-test-default-nodes-rescan-event-order.lua', 'script-tests-default-nodes'],
+   env: common_env,
+ )

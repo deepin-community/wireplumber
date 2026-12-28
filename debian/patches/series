@@ -12,3 +12,10 @@ Fix-json-utf8-sanitize.patch
 0012-test-default-nodes-cover-DN-R-01-linkable-rescan-tri.patch
 0013-test-default-nodes-cover-DN-R-02-metadata-and-route-.patch
 0014-test-default-nodes-cover-DN-R-03-rescan-event-order.patch
+0015-test-scripts-isolate-component-profiles-by-test-doma.patch
+0016-test-default-nodes-cover-DN-SEL-01-configured-priori.patch
+0017-test-default-nodes-cover-DN-SEL-02-selection-boundar.patch
+0018-test-default-nodes-cover-DN-BEST-01-route-cutoff.patch
+0019-test-default-nodes-cover-DN-BEST-02-candidate-priori.patch
+0020-test-default-nodes-cover-DN-BEST-03-source-filtering.patch
+0021-test-default-nodes-cover-DN-BEST-04-empty-and-ties.patch

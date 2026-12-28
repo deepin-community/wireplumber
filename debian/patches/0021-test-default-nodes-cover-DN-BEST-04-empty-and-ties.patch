@@ -1,0 +1,89 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Thu, 24 Dec 2026 20:57:25 +0800
+Subject: test(default-nodes): cover DN-BEST-04 empty and ties
+
+Exercise empty candidate lists and priority ties through real
+select-default-node events.
+
+Verify that empty input preserves existing selection data, equal session
+and Route priorities do not replace the earlier selection, and the first
+of two tied candidates is retained. Also reverse distinct-priority
+candidates to confirm that the unique best result is order-independent.
+---
+ .../scripts/08-test-default-nodes-find-best.lua    | 63 ++++++++++++++++++++++
+ 1 file changed, 63 insertions(+)
+
+diff --git a/tests/scripts/scripts/08-test-default-nodes-find-best.lua b/tests/scripts/scripts/08-test-default-nodes-find-best.lua
+index ababe96..1698a8d 100644
+--- a/tests/scripts/scripts/08-test-default-nodes-find-best.lua
++++ b/tests/scripts/scripts/08-test-default-nodes-find-best.lua
+@@ -176,6 +176,69 @@ local cases = {
+     expected_priority = 400,
+     expected_route_priority = 0,
+   },
++  {
++    available = {},
++    initial_node = "preselected-sink",
++    initial_priority = 50,
++    initial_route_priority = 25,
++    expected_node = "preselected-sink",
++    expected_priority = 50,
++    expected_route_priority = 25,
++  },
++  {
++    available = {
++      candidate ("equal-priority-sink", {
++        ["priority.session"] = "100",
++        ["device.id"] = device_id,
++        ["card.profile.device"] = "2",
++      }),
++    },
++    initial_node = "preselected-sink",
++    initial_priority = 100,
++    initial_route_priority = 200,
++    expected_node = "preselected-sink",
++    expected_priority = 100,
++    expected_route_priority = 200,
++  },
++  {
++    available = {
++      candidate ("first-tied-sink", {
++        ["priority.session"] = "100",
++      }),
++      candidate ("second-tied-sink", {
++        ["priority.session"] = "100",
++      }),
++    },
++    expected_node = "first-tied-sink",
++    expected_priority = 100,
++    expected_route_priority = 0,
++  },
++  {
++    available = {
++      candidate ("low-priority-sink", {
++        ["priority.session"] = "100",
++      }),
++      candidate ("unique-best-sink", {
++        ["priority.session"] = "500",
++      }),
++    },
++    expected_node = "unique-best-sink",
++    expected_priority = 500,
++    expected_route_priority = 0,
++  },
++  {
++    available = {
++      candidate ("unique-best-sink", {
++        ["priority.session"] = "500",
++      }),
++      candidate ("low-priority-sink", {
++        ["priority.session"] = "100",
++      }),
++    },
++    expected_node = "unique-best-sink",
++    expected_priority = 500,
++    expected_route_priority = 0,
++  },
+ }
+ 
+ local current_case = 0

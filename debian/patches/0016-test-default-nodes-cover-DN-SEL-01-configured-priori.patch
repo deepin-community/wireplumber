@@ -1,0 +1,200 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Thu, 24 Dec 2026 20:29:32 +0800
+Subject: test(default-nodes): cover DN-SEL-01 configured priority
+
+Exercise configured default-node selection through real
+select-default-node events and default Metadata. Check how available
+candidates affect the selected node and its priority.
+
+Verify that a configured candidate is selected at 30000 plus
+priority.session, rather than priority.driver. Also ensure that a
+configured name absent from the candidate list preserves the existing
+selection, and that missing configuration leaves selection data unset.
+
+Load find-selected-default-node.lua in the default-nodes test profile
+and isolate these events from the other selection and application hooks.
+---
+ tests/scripts/config/wireplumber.conf              |   5 +
+ tests/scripts/meson.build                          |   7 ++
+ .../07-test-default-nodes-find-selected.lua        | 134 +++++++++++++++++++++
+ 3 files changed, 146 insertions(+)
+ create mode 100644 tests/scripts/scripts/07-test-default-nodes-find-selected.lua
+
+diff --git a/tests/scripts/config/wireplumber.conf b/tests/scripts/config/wireplumber.conf
+index cd0c0bf..b4e1c3e 100644
+--- a/tests/scripts/config/wireplumber.conf
++++ b/tests/scripts/config/wireplumber.conf
+@@ -49,6 +49,10 @@ wireplumber.components = [
+     name = default-nodes/state-default-nodes.lua, type = script/lua
+     provides = hooks.default-nodes.state
+   }
++  {
++    name = default-nodes/find-selected-default-node.lua, type = script/lua
++    provides = hooks.default-nodes.find-selected
++  }
+   {
+     name = default-nodes/find-best-default-node.lua, type = script/lua
+     provides = hooks.default-nodes.find-best
+@@ -76,6 +80,7 @@ wireplumber.components = [
+       test.graph-base,
+       hooks.default-nodes.apply,
+       hooks.default-nodes.state,
++      hooks.default-nodes.find-selected,
+       hooks.default-nodes.find-best,
+       hooks.default-nodes.rescan,
+       metadata.default,
+diff --git a/tests/scripts/meson.build b/tests/scripts/meson.build
+index 3957c73..593df58 100644
+--- a/tests/scripts/meson.build
++++ b/tests/scripts/meson.build
+@@ -184,3 +184,10 @@ test(
+   args: ['script-tests', '06-test-default-nodes-rescan-event-order.lua', 'script-tests-default-nodes'],
+   env: common_env,
+ )
++
++test(
++  'test-default-nodes-find-selected',
++  script_tester,
++  args: ['script-tests', '07-test-default-nodes-find-selected.lua', 'script-tests-default-nodes'],
++  env: common_env,
++)
+diff --git a/tests/scripts/scripts/07-test-default-nodes-find-selected.lua b/tests/scripts/scripts/07-test-default-nodes-find-selected.lua
+new file mode 100644
+index 0000000..1b7bdc0
+--- /dev/null
++++ b/tests/scripts/scripts/07-test-default-nodes-find-selected.lua
+@@ -0,0 +1,134 @@
++-- WirePlumber
++--
++-- SPDX-License-Identifier: MIT
++
++-- Verify that the configured default node receives a boosted session priority
++-- only when it is present in the available-node candidates.
++
++local tu = require ("test-utils")
++
++Script.async_activation = true
++
++local source = Plugin.find ("standard-event-source")
++assert (source ~= nil)
++
++local key = "default.configured.audio.sink"
++local cases = {
++  {
++    configured = "configured-sink",
++    available = {
++      Json.Object {
++        ["node.name"] = "other-sink",
++        ["priority.session"] = "40000",
++      },
++      Json.Object {
++        ["node.name"] = "configured-sink",
++        ["priority.session"] = "123",
++        ["priority.driver"] = "45678",
++      },
++    },
++    initial_node = "initial-sink",
++    initial_priority = 100,
++    expected_node = "configured-sink",
++    expected_priority = 30123,
++  },
++  {
++    configured = "not-available-sink",
++    available = {
++      Json.Object {
++        ["node.name"] = "available-sink",
++        ["priority.session"] = "900",
++      },
++    },
++    initial_node = "preselected-sink",
++    initial_priority = 456,
++    expected_node = "preselected-sink",
++    expected_priority = 456,
++  },
++  {
++    available = {
++      Json.Object {
++        ["node.name"] = "configured-sink",
++        ["priority.session"] = "700",
++      },
++    },
++  },
++}
++
++local current_case = 0
++local completed_cases = 0
++local run_next
++
++run_next = function ()
++  current_case = current_case + 1
++  if current_case > #cases then
++    assert (completed_cases == #cases)
++    Script:finish_activation ()
++    return
++  end
++
++  local case = cases [current_case]
++  if case.configured then
++    tu.default_metadata:set (0, key, "Spa:String:JSON",
++        Json.Object { ["name"] = case.configured }:to_string ())
++  else
++    tu.default_metadata:set (0, key, nil, nil)
++  end
++
++  local event = source:call ("create-event", "select-default-node", nil,
++      Properties {
++        ["default-node.type"] = "audio.sink",
++        ["test.find-selected.sequence"] = tostring (current_case),
++      })
++  event:set_data ("available-nodes", Json.Array (case.available))
++  if case.initial_node then
++    event:set_data ("selected-node", case.initial_node)
++  end
++  if case.initial_priority then
++    event:set_data ("selected-node-priority", case.initial_priority)
++  end
++
++  EventDispatcher.push_event (event)
++end
++
++SimpleEventHook {
++  name = "test-default-nodes/find-selected",
++  after = "default-nodes/find-selected-default-node",
++  before = {
++    "default-nodes/find-stored-default-node",
++    "default-nodes/find-best-default-node",
++    "default-nodes/apply-default-node",
++  },
++  interests = {
++    EventInterest {
++      Constraint { "event.type", "=", "select-default-node" },
++      Constraint { "test.find-selected.sequence", "+" },
++    },
++  },
++  execute = function (event)
++    local index = tonumber (
++        event:get_properties () ["test.find-selected.sequence"])
++    local case = cases [index]
++    assert (case ~= nil and index == current_case)
++    assert (event:get_data ("selected-node") == case.expected_node,
++        "unexpected selected node in case " .. index)
++    assert (event:get_data ("selected-node-priority") == case.expected_priority,
++        "unexpected selected priority in case " .. index)
++
++    completed_cases = completed_cases + 1
++    assert (completed_cases == current_case)
++
++    -- Isolate the configured-node selection Hook from the other selection and
++    -- application hooks loaded by the shared script test fixture.
++    event:stop_processing ()
++    Core.idle_add (function ()
++      run_next ()
++      return false
++    end)
++  end,
++}:register ()
++
++Core.idle_add (function ()
++  run_next ()
++  return false
++end)

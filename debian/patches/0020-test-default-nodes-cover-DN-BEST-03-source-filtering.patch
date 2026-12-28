@@ -1,0 +1,87 @@
+From: qaqland <anguoli@uniontech.com>
+Date: Thu, 24 Dec 2026 20:56:50 +0800
+Subject: test(default-nodes): cover DN-BEST-03 source filtering
+
+Exercise audio.source candidate filtering with Sink, Source and Duplex
+nodes, plus smart filters and ordinary link-groups.
+
+Verify that exact Audio/Sink candidates are skipped while Audio/Duplex
+remains eligible. Match current behavior for filter nodes: smart filters
+and ordinary link-groups are not specially excluded and win according to
+their session priorities.
+---
+ .../scripts/08-test-default-nodes-find-best.lua    | 61 ++++++++++++++++++++++
+ 1 file changed, 61 insertions(+)
+
+diff --git a/tests/scripts/scripts/08-test-default-nodes-find-best.lua b/tests/scripts/scripts/08-test-default-nodes-find-best.lua
+index 8bca14c..ababe96 100644
+--- a/tests/scripts/scripts/08-test-default-nodes-find-best.lua
++++ b/tests/scripts/scripts/08-test-default-nodes-find-best.lua
+@@ -115,6 +115,67 @@ local cases = {
+     expected_priority = 75,
+     expected_route_priority = 0,
+   },
++  {
++    node_type = "audio.source",
++    available = {
++      candidate ("regular-source", {
++        ["media.class"] = "Audio/Source",
++        ["priority.session"] = "100",
++      }),
++      candidate ("excluded-sink", {
++        ["priority.session"] = "10000",
++      }),
++      candidate ("duplex-source", {
++        ["media.class"] = "Audio/Duplex",
++        ["priority.session"] = "200",
++      }),
++    },
++    expected_node = "duplex-source",
++    expected_priority = 200,
++    expected_route_priority = 0,
++  },
++  {
++    node_type = "audio.source",
++    available = {
++      candidate ("plain-source", {
++        ["media.class"] = "Audio/Source",
++        ["priority.session"] = "100",
++      }),
++      candidate ("ordinary-link-group", {
++        ["media.class"] = "Audio/Source",
++        ["priority.session"] = "200",
++        ["node.link-group"] = "ordinary-group",
++      }),
++      candidate ("smart-filter", {
++        ["media.class"] = "Audio/Source",
++        ["priority.session"] = "300",
++        ["node.link-group"] = "smart-group",
++        ["filter.smart"] = "true",
++      }),
++    },
++    expected_node = "smart-filter",
++    expected_priority = 300,
++    expected_route_priority = 0,
++  },
++  {
++    node_type = "audio.source",
++    available = {
++      candidate ("smart-filter", {
++        ["media.class"] = "Audio/Source",
++        ["priority.session"] = "300",
++        ["node.link-group"] = "smart-group",
++        ["filter.smart"] = "true",
++      }),
++      candidate ("ordinary-link-group", {
++        ["media.class"] = "Audio/Source",
++        ["priority.session"] = "400",
++        ["node.link-group"] = "ordinary-group",
++      }),
++    },
++    expected_node = "ordinary-link-group",
++    expected_priority = 400,
++    expected_route_priority = 0,
++  },
+ }
+ 
+ local current_case = 0
